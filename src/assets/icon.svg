@@ -1,0 +1,39 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d2a44"/>
+      <stop offset="1" stop-color="#151923"/>
+    </linearGradient>
+    <linearGradient id="pad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7fc4ff"/>
+      <stop offset="0.5" stop-color="#4a7fb5"/>
+      <stop offset="1" stop-color="#ff8a5c"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5fd0ff"/>
+      <stop offset="1" stop-color="#ff7a59"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#bg)"/>
+  <rect x="9" y="9" width="238" height="238" rx="53" fill="none" stroke="#3c4c68" stroke-width="2"/>
+  <circle cx="72" cy="72" r="46" fill="#4a7fb5" opacity="0.22"/>
+  <circle cx="186" cy="190" r="52" fill="#ff7a59" opacity="0.18"/>
+  <g filter="url(#glow)">
+    <path d="M52 102c8-17 26-25 46-25h60c20 0 38 8 46 25 10 21 21 52 18 72-3 17-17 26-33 22-11-3-18-11-28-20l-8-7c-7-6-15-9-25-9h-20c-10 0-18 3-25 9l-8 7c-10 9-17 17-28 20-16 4-30-5-33-22-3-20 8-51 18-72z" fill="url(#pad)"/>
+  </g>
+  <path d="M52 102c8-17 26-25 46-25h60c20 0 38 8 46 25 10 21 21 52 18 72-3 17-17 26-33 22-11-3-18-11-28-20l-8-7c-7-6-15-9-25-9h-20c-10 0-18 3-25 9l-8 7c-10 9-17 17-28 20-16 4-30-5-33-22-3-20 8-51 18-72z" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="3"/>
+  <rect x="62" y="102" width="22" height="58" rx="7" fill="#162033"/>
+  <rect x="44" y="120" width="58" height="22" rx="7" fill="#162033"/>
+  <circle cx="184" cy="112" r="11" fill="#162033"/>
+  <circle cx="206" cy="136" r="11" fill="#162033"/>
+  <circle cx="170" cy="142" r="11" fill="#162033"/>
+  <circle cx="192" cy="164" r="11" fill="#162033"/>
+  <rect x="96" y="100" width="64" height="62" rx="14" fill="#111827"/>
+  <rect x="98" y="102" width="60" height="58" rx="12" fill="none" stroke="url(#accent)" stroke-width="3"/>
+  <text x="128" y="145" text-anchor="middle" font-family="DejaVu Sans, Arial, sans-serif" font-size="40" font-weight="700" fill="#f2f7ff">RP</text>
+  <circle cx="128" cy="190" r="5" fill="#f2f7ff" opacity="0.85"/>
+</svg>
