@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from backend import majestic, paths, shared
+from backend import majestic, paths, prefix, shared
 from i18n import t
 
 Log = Callable[[str], None]
@@ -22,6 +22,7 @@ LOGS_DIR = paths.LOGS_DIR
 
 RAGE_DIR = PFX / "drive_c/RAGEMP"
 ENTRY = RAGE_DIR / "updater.exe"
+LAUNCHER_PROCESS = "ragemp_v.exe"
 SETUP_URL = "https://cdn-msk1.rgsvc.io/public/files/RAGEMultiplayer_Setup.exe"
 SETUP_NAME = "RAGEMultiplayer_Setup.exe"
 GTA_WIN_PATH = r"S:\steamapps\common\Grand Theft Auto V"
@@ -36,6 +37,10 @@ class RageError(majestic.SetupError):
 
 def is_rage_installed() -> bool:
     return ENTRY.is_file()
+
+
+def launcher_running() -> bool:
+    return prefix.process_running(LAUNCHER_PROCESS)
 
 
 def is_paths_configured() -> bool:
@@ -67,10 +72,7 @@ def _installer(cfg, log: Log) -> Path:
 def install_rage(cfg, log: Log) -> None:
     installer = _installer(cfg, log)
     majestic.use_config(cfg)
-    majestic._run(
-        ["protontricks-launch", "--appid", str(APP_ID), str(installer), "/S"],
-        log, env=majestic._env(cfg),
-    )
+    majestic.proton_run([str(installer), "/S"], cfg, log)
     log(t("log.wait_install"))
     majestic._wait(is_rage_installed, 10, 1.0)
     if not is_rage_installed():

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Iterator
 
@@ -52,7 +53,7 @@ def running(needle: str) -> bool:
 def game_processes(pfx: Path, limit: int | None = None,
                    skip_types: bool = False) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
-    prefix = str(pfx)
+    prefix = os.path.normpath(str(pfx))
     for pid in iter_pids():
         text = cmdline(pid)
         if text is None:
@@ -62,7 +63,8 @@ def game_processes(pfx: Path, limit: int | None = None,
             continue
         if skip_types and "--type=" in low:
             continue
-        if environ(pid).get("WINEPREFIX") != prefix:
+        wineprefix = environ(pid).get("WINEPREFIX")
+        if not wineprefix or os.path.normpath(wineprefix) != prefix:
             continue
         found.append((pid, text))
         if limit is not None and len(found) >= limit:

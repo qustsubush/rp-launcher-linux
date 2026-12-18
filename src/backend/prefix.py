@@ -11,11 +11,18 @@ from i18n import t
 Log = Callable[[str], None]
 
 PFX = paths.PFX
+_PFX_NORM = os.path.normpath(str(PFX))
+
+
+def _norm_prefix(value: str | None) -> str | None:
+    if not value:
+        return None
+    return os.path.normpath(value)
 
 
 def _is_prefix_process(pid: int) -> bool:
     env = procs.environ(pid)
-    return env.get("WINEPREFIX") == str(PFX)
+    return _norm_prefix(env.get("WINEPREFIX")) == _PFX_NORM
 
 
 def prefix_processes() -> list[tuple[int, str]]:
@@ -29,6 +36,20 @@ def prefix_processes() -> list[tuple[int, str]]:
         cmd = procs.cmdline(pid) or "?"
         found.append((pid, cmd))
     return found
+
+
+def process_running(marker: str) -> bool:
+    needle = marker.lower()
+    me = os.getpid()
+    for pid in procs.iter_pids():
+        if pid == me or pid <= 1:
+            continue
+        cmd = procs.cmdline(pid)
+        if not cmd or needle not in cmd.lower():
+            continue
+        if _is_prefix_process(pid):
+            return True
+    return False
 
 
 def reset_prefix(cfg, log: Log, timeout: float = 10.0) -> int:

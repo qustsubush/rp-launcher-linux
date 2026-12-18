@@ -63,7 +63,7 @@ EMOJI_SRC = CACHE / "Twemoji.Mozilla.ttf"
 LAUNCHER_PROC = r"^[A-Za-z]:\\.*Majestic Launcher\.exe"
 UPDATE_GLOBS = ("new-launcher-updater/pending/*.exe", "*updater*/pending/*.exe")
 UPDATE_ARGS = ("--updated", "/S", "--force-run")
-UPDATE_WAIT = 45
+UPDATE_WAIT = 180
 LAUNCH_GRACE = 4
 
 STEAM_BAT_TEXT = "\r\n".join([
@@ -218,6 +218,8 @@ def _env(cfg: Config, preload: bool = False) -> dict:
     env.update(
         STEAM_COMPAT_DATA_PATH=str(COMPAT),
         STEAM_COMPAT_CLIENT_INSTALL_PATH=str(STEAM),
+        STEAM_COMPAT_INSTALL_PATH=str(GTA_DIR),
+        STEAM_COMPAT_LIBRARY_PATHS=str(STEAM / "steamapps"),
         SteamAppId=str(APP_ID),
         SteamGameId=str(APP_ID),
     )
@@ -373,8 +375,7 @@ def install_launcher(cfg: Config, log: Log) -> None:
     else:
         installer = CACHE / "MajesticLauncherSetup.exe"
         _download(SETUP_URL, installer, log)
-    _run(["protontricks-launch", "--appid", str(APP_ID), str(installer)], log,
-         env=_env(cfg))
+    proton_run([str(installer)], cfg, log)
     log(t("log.wait_install"))
     time.sleep(5)
     if not is_launcher_installed():
@@ -609,7 +610,8 @@ def _inspect_proc(pid: int) -> tuple[str, str | None, bool] | None:
     if cmd is None:
         return None
     env = procs.environ(pid)
-    if env.get("WINEPREFIX") != str(PFX):
+    wineprefix = env.get("WINEPREFIX")
+    if not wineprefix or os.path.normpath(wineprefix) != os.path.normpath(str(PFX)):
         return None
     try:
         maps = (Path("/proc") / str(pid) / "maps").read_text(errors="ignore")
@@ -672,15 +674,36 @@ def apply_pending_update(cfg: Config, log: Log) -> bool:
     log(t("log.update_found", name=upd.name))
     kill_launcher()
     _wait(lambda: not launcher_running(), 10)
-    code = _run(["protontricks-launch", "--appid", str(APP_ID), upd, *UPDATE_ARGS], log,
-                env=_env(cfg), check=False)
-    log(t("log.update_exit", code=code))
-    if code == 0:
+    cmd = [str(proton_bin()), "run", str(upd), *UPDATE_ARGS]
+    log("$ " + " ".join(shlex.quote(str(c)) for c in cmd))
+    try:
+        proc = subprocess.Popen(
+            cmd, env=_env(cfg), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except FileNotFoundError:
+        raise SetupError(t("err.cmd_not_found", cmd=cmd[0]))
+
+    started = False
+    deadline = time.monotonic() + UPDATE_WAIT
+    while time.monotonic() < deadline:
+        if launcher_running():
+            started = True
+            break
+        if proc.poll() is not None:
+            started = _wait(launcher_running, 3.0, 0.5)
+            break
+        if _cancel.wait(1.0):
+            break
+    if started:
         STATE.mkdir(parents=True, exist_ok=True)
         UPDATE_STATE.write_text(_update_signature(upd))
-    if _wait(launcher_running, UPDATE_WAIT):
         log(t("log.update_started"))
         return True
+    code = proc.poll()
+    if code is not None:
+        log(t("log.update_exit", code=code))
     log(t("log.update_not_started"))
     return False
 
@@ -1017,7 +1040,7 @@ def _launcher_cmd(cfg: Config) -> tuple[Path, list]:
     if exe is None:
         raise SetupError(t("err.launcher_missing"))
     wrappers = debug.resolve(cfg.debug, cfg.debug_extra).wrappers
-    return exe, [*wrappers, "protontricks-launch", "--appid", str(APP_ID), exe,
+    return exe, [*wrappers, str(proton_bin()), "run", str(exe),
                  *shlex.split(cfg.extra_args)]
 
 

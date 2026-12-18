@@ -27,9 +27,10 @@ MAX_ATTEMPTS = 3
 RETRY_DELAY = 2.5
 POLL_INTERVAL = 0.25
 HANG_AFTER_UPDATE = 8.0
-NO_LOG_TIMEOUT = 45.0
+LAUNCHER_TIMEOUT = 45.0
 TOTAL_TIMEOUT = 70.0
 SUCCESS_HOLD = 1.5
+CLOSED_GRACE = 2.0
 
 FAIL_MARKERS = (
     "Steam is not initialized",
@@ -127,15 +128,14 @@ class RglLogWatcher:
 
 
 def _terminate_child(proc: subprocess.Popen) -> None:
-    if proc.poll() is not None:
-        return
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
-        try:
-            proc.kill()
-        except OSError:
-            pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
     try:
         proc.wait(timeout=3)
     except (subprocess.TimeoutExpired, OSError):
@@ -145,12 +145,18 @@ def _terminate_child(proc: subprocess.Popen) -> None:
 def _monitor(watcher: RglLogWatcher, proc: subprocess.Popen, log: Log) -> str:
     started = time.monotonic()
     last_change = started
+    rgl_started_at: float | None = None
     success_since: float | None = None
+    launcher_seen = False
+    gone_since: float | None = None
     logged_wait = False
+    logged_launcher = False
 
     while True:
         now = time.monotonic()
         if watcher.poll():
+            if rgl_started_at is None:
+                rgl_started_at = now
             last_change = now
         text = watcher.text
 
@@ -164,16 +170,35 @@ def _monitor(watcher: RglLogWatcher, proc: subprocess.Popen, log: Log) -> str:
         else:
             success_since = None
 
+        alive = ragemp.launcher_running()
+        if alive:
+            gone_since = None
+            if not launcher_seen:
+                launcher_seen = True
+                if not logged_launcher:
+                    log(t("supervisor.launcher_started"))
+                    logged_launcher = True
+        elif launcher_seen:
+            if gone_since is None:
+                gone_since = now
+            elif now - gone_since >= CLOSED_GRACE and success_since is None:
+                return "closed"
+
+        if rgl_started_at is None:
+            if not launcher_seen:
+                if now - started >= LAUNCHER_TIMEOUT:
+                    return "no_launcher"
+                if not logged_wait and now - started >= 5.0:
+                    log(t("supervisor.waiting_launcher"))
+                    logged_wait = True
+            time.sleep(POLL_INTERVAL)
+            continue
+
         if "Up-to-date." in text and success_since is None:
             if now - last_change >= HANG_AFTER_UPDATE:
                 return "hang_after_update"
-        if not text and now - started >= NO_LOG_TIMEOUT:
-            return "no_log"
-        if now - started >= TOTAL_TIMEOUT:
+        if now - rgl_started_at >= TOTAL_TIMEOUT:
             return "timeout"
-        if not text and not logged_wait and now - started >= 5.0:
-            log(t("supervisor.waiting_rgl"))
-            logged_wait = True
         time.sleep(POLL_INTERVAL)
 
 
@@ -189,19 +214,24 @@ def run_rage(cfg, log: Log, out: TextIO) -> int:
             result = _monitor(watcher, proc, log)
         except Exception:
             _terminate_child(proc)
+            prefix.reset_prefix(cfg, log)
             raise
         if result == "success":
             log(t("supervisor.success"))
+            return 0
+        if result == "closed":
+            log(t("supervisor.closed"))
             return 0
         if result == "steam_failed":
             log(t("supervisor.steam_failed"))
         elif result == "hang_after_update":
             log(t("supervisor.hang_after_update"))
-        elif result == "no_log":
-            log(t("supervisor.no_log", seconds=int(NO_LOG_TIMEOUT)))
+        elif result == "no_launcher":
+            log(t("supervisor.no_launcher", seconds=int(LAUNCHER_TIMEOUT)))
         else:
             log(t("supervisor.timeout", seconds=int(TOTAL_TIMEOUT)))
         _terminate_child(proc)
+        prefix.reset_prefix(cfg, log)
         if attempt < MAX_ATTEMPTS:
             log(t("supervisor.retry", seconds=RETRY_DELAY))
             time.sleep(RETRY_DELAY)
