@@ -1,12 +1,18 @@
-.venv/
-venv/
+# Python
 __pycache__/
 *.py[cod]
+.venv/
+
+# PyInstaller
 dist/
+build/
 .pyinstaller/
 *.spec
-*.egg-info/
-.idea/
-.vscode/
+
+# Logs
 *.log
-.DS_Store
+
+# Editors / OS
+*.swp
+*.swo
+*~
