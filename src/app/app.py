@@ -155,22 +155,6 @@ def load_config(s: QSettings, game: str) -> core.Config:
     return cfg
 
 
-def toggle_profile(settings: QSettings, enabled: bool) -> str | None:
-    """Apply or revert the recommended profile.
-
-    Returns an error message, or None on success. The caller is responsible
-    for resetting the visible switch on failure.
-    """
-    try:
-        if enabled:
-            perf.apply(settings)
-        else:
-            perf.revert(settings)
-        return None
-    except (perf.PerfError, OSError) as exc:
-        return str(exc)
-
-
 class LangSwitch(QAbstractButton):
     def __init__(self, checked: bool = False):
         super().__init__()
@@ -1395,6 +1379,11 @@ class AddPage(QWidget):
         self.perf_row = SettingRow(self.perf_switch)
         root.addWidget(self.perf_row)
 
+        self.cef_switch = ToggleSwitch(perf.cef_disabled())
+        self.cef_switch.toggled.connect(self._on_cef_toggled)
+        self.cef_row = SettingRow(self.cef_switch)
+        root.addWidget(self.cef_row)
+
         self.gamemode_switch = ToggleSwitch(
             settings.value("gamemode/enabled", False, type=bool))
         self.gamemode_switch.toggled.connect(self._on_gamemode_toggled)
@@ -1416,12 +1405,27 @@ class AddPage(QWidget):
     def set_game(self, game: str):
         majestic = game == core.GAME_MAJESTIC
         self.perf_row.setVisible(majestic)
+        self.cef_row.setVisible(majestic)
         self.gamemode_row.setVisible(majestic)
+        if majestic:
+            self._sync_cef_switch()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_cef_switch()
+
+    def _sync_cef_switch(self):
+        disabled = perf.cef_disabled()
+        self.cef_switch.blockSignals(True)
+        self.cef_switch.setChecked(disabled)
+        self.cef_switch.blockSignals(False)
+        self.cef_switch._set_pos(1.0 if disabled else 0.0)
 
     def retranslate(self):
         self.title.setText(t("nav.additional"))
         self.debug_row.set_texts(t("add.debug.title"), t("add.debug.desc"))
         self.perf_row.set_texts(t("add.perf.title"), t("add.perf.desc"))
+        self.cef_row.set_texts(t("add.cef.title"), t("add.cef.desc"))
         self.gamemode_row.set_texts(t("add.gm.title"), t("add.gm.desc"))
         self.shortcut_row.set_texts(t("add.shortcut.title"), t("add.shortcut.desc"))
         self.shortcut_btn.setText(t("add.shortcut.btn"))
@@ -1434,14 +1438,27 @@ class AddPage(QWidget):
         self.debug_toggled.emit(enabled)
 
     def _on_perf_toggled(self, enabled: bool):
-        error = toggle_profile(self.settings, enabled)
-        if error:
-            self.perf_switch.blockSignals(True)
-            self.perf_switch.setChecked(not enabled)
-            self.perf_switch.blockSignals(False)
-            QMessageBox.warning(self, APP_TITLE, error)
-            return
+        if enabled:
+            self.settings.setValue("perf/recommended", True)
+            self.settings.sync()
+        else:
+            try:
+                perf.revert(self.settings)
+            except (perf.PerfError, OSError):
+                self.perf_switch.blockSignals(True)
+                self.perf_switch.setChecked(True)
+                self.perf_switch.blockSignals(False)
+                self.perf_switch._set_pos(1.0)
+                self.perf_changed.emit(True)
+                return
         self.perf_changed.emit(enabled)
+
+    def _on_cef_toggled(self, enabled: bool):
+        try:
+            perf.set_cef_disabled(enabled)
+        except (perf.PerfError, OSError) as exc:
+            self._sync_cef_switch()
+            QMessageBox.warning(self, APP_TITLE, str(exc))
 
     def _on_gamemode_toggled(self, enabled: bool):
         self.settings.setValue("gamemode/enabled", enabled)
@@ -1452,7 +1469,6 @@ class AddPage(QWidget):
 
     def set_locked(self, locked: bool):
         self.debug_switch.setEnabled(not locked)
-        self.perf_switch.setEnabled(not locked)
         self.gamemode_switch.setEnabled(not locked)
         self.shortcut_btn.setEnabled(not locked)
 

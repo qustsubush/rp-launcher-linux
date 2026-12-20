@@ -14,6 +14,7 @@ from i18n import t
 STATE = paths.STATE
 CLIENT_CONFIG = paths.RO_CONFIG
 BACKUP = STATE / "perf-backup.json"
+CEF_KEY = "cefUseHardwareAcceleration"
 
 SWAPPINESS_TARGET = 60
 SWAPPINESS_COMMAND = (
@@ -22,7 +23,6 @@ SWAPPINESS_COMMAND = (
 )
 
 CLIENT_KEYS: dict[str, Any] = {
-    "cefUseHardwareAcceleration": True,
     "cefAlwaysFullCopy": False,
     "heapSize": 768,
     "textureBudgetPatch": False,
@@ -206,6 +206,8 @@ def revert(settings) -> RevertResult:
     if not isinstance(keys, dict):
         raise PerfError(t("perf.err.backup", path=BACKUP, err="missing keys"))
     for key, info in keys.items():
+        if key == CEF_KEY:
+            continue
         if not isinstance(info, dict):
             continue
         if info.get("present"):
@@ -222,3 +224,23 @@ def revert(settings) -> RevertResult:
     settings.setValue("perf/recommended", False)
     settings.sync()
     return RevertResult(restored)
+
+
+def cef_disabled() -> bool:
+    try:
+        data = _read_json(CLIENT_CONFIG)
+    except PerfError:
+        return False
+    return data.get(CEF_KEY) is False
+
+
+def set_cef_disabled(disabled: bool) -> None:
+    _ensure_can_write()
+    if not CLIENT_CONFIG.is_file():
+        raise PerfError(t("perf.err.client_missing", path=CLIENT_CONFIG))
+    data = _read_json(CLIENT_CONFIG)
+    value = not disabled
+    if CEF_KEY in data and data.get(CEF_KEY) == value:
+        return
+    data[CEF_KEY] = value
+    _write_json(CLIENT_CONFIG, data)
