@@ -139,7 +139,7 @@ def _command(cfg) -> list:
         proton = majestic.proton_bin()
     except majestic.SetupError:
         raise
-    return [str(proton), "run", str(ENTRY), *shlex.split(cfg.extra_args)]
+    return [str(proton), "run", str(ENTRY)]
 
 
 def prepare_launch(cfg, log: Log) -> None:

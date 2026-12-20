@@ -1,0 +1,17 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2b2b"/>
+      <stop offset="1" stop-color="#1b1b1b"/>
+    </linearGradient>
+    <linearGradient id="v" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5a8fc5"/>
+      <stop offset="1" stop-color="#4a7fb5"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#tile)"/>
+  <rect x="9" y="9" width="238" height="238" rx="53" fill="none" stroke="#3c3c3c" stroke-width="2"/>
+  <polygon points="44,48 84,48 128,162 172,48 212,48 146,208 110,208" fill="url(#v)"/>
+  <rect x="166" y="172" width="54" height="36" rx="8" fill="#2b2b2b" stroke="#4a7fb5" stroke-width="2.5"/>
+  <path fill="#e0e0e0" d="M185.81 182.72Q191.39 182.72 191.39 186.88Q191.39 188.34 190.65 189.26Q189.91 190.18 188.81 190.7L192.87 197H189.37L186.19 191.52H184.49V197H181.43V182.72ZM185.75 185.1H184.49V189.16H185.75Q186.97 189.16 187.63 188.66Q188.29 188.16 188.29 187.02Q188.29 186.06 187.68 185.58Q187.07 185.1 185.75 185.1ZM200.03 182.72Q202.79 182.72 204.11 183.87Q205.43 185.02 205.43 187.12Q205.43 188.38 204.91 189.48Q204.39 190.58 203.18 191.26Q201.97 191.94 199.91 191.94H198.61V197H195.55V182.72ZM199.93 185.22H198.61V189.42H199.63Q200.89 189.42 201.62 188.92Q202.35 188.42 202.35 187.22Q202.35 186.26 201.76 185.74Q201.17 185.22 199.93 185.22Z"/>
+</svg>

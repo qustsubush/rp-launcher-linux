@@ -39,13 +39,12 @@ from PySide6.QtWidgets import (
 
 import backend.core as core
 import i18n
-from backend import debug, gamemode, logs, patch_proton, perf
+from backend import debug, gamemode, links, logs, patch_proton, perf
 from i18n import t
 
-APP_VERSION = "BETA 0.1.0"
+APP_VERSION = "1.0.0"
 APP_ID = "rp-launcher-linux"
 DESKTOP_ID = "rplauncherlinux"
-GITHUB_URL = "https://github.com/qustsubush/rp-launcher-linux"
 ICON_PATH = RES_DIR / "assets" / "icon.svg"
 ICON_PNG = RES_DIR / "assets" / "icon.png"
 WIN_W, WIN_H = 900, 620
@@ -66,6 +65,7 @@ QPushButton:hover {{ background: #333333; }}
 QPushButton:pressed {{ background: #262626; }}
 QPushButton:disabled {{ color: #777777; }}
 QPushButton#iconBtn {{ padding: 0; }}
+QPushButton#socialLink {{ padding: 6px 12px; min-height: 22px; }}
 QPushButton#play {{
     background: {ACCENT}; border: 1px solid {ACCENT}; color: white;
     font-weight: bold; padding: 10px;
@@ -139,7 +139,9 @@ def load_config(s: QSettings, game: str) -> core.Config:
     gamemode_on = majestic and s.value("gamemode/enabled", False, type=bool)
     values["gamemode"] = gamemode_on
     cfg = core.Config(
-        extra_args=str(s.value(f"{game}/args", DEFAULT_ARGS[game])),
+        extra_args=(
+            str(s.value(f"{game}/args", DEFAULT_ARGS[game])) if majestic else ""
+        ),
         proton=str(s.value("proton", "")),
         debug=values,
         debug_extra=extra,
@@ -515,6 +517,89 @@ class Worker(QThread):
 
 
 _debug_windows: list = []
+_diag_windows: list = []
+
+
+class DiagnosticsWindow(QWidget):
+    def __init__(self, cfg: core.Config, game: str):
+        super().__init__()
+        self.cfg = cfg
+        self.game = game
+        self.bus = LogBus(f"{core.log_prefix(game)}-diag-")
+        self.worker: Worker | None = None
+        self.setWindowTitle(t("diag.title"))
+        self.resize(720, 460)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+        self.view = new_log_view()
+        self.view.setPlaceholderText(t("dbg.diag.placeholder"))
+        self.bus.line.connect(self.view.appendPlainText)
+        root.addWidget(self.view, 1)
+
+        bar = QHBoxLayout()
+        self.copy_btn = QPushButton(t("btn.copy_log"))
+        self.copy_btn.clicked.connect(self.copy_log)
+        self.status = QLabel(t("dbg.diag.running"))
+        self.status.setObjectName("muted")
+        bar.addWidget(self.copy_btn)
+        bar.addStretch(1)
+        bar.addWidget(self.status)
+        root.addLayout(bar)
+
+    def is_running(self) -> bool:
+        return bool(self.worker and self.worker.isRunning())
+
+    def run_diag(self):
+        if self.is_running():
+            return
+        game = self.game
+        cfg = self.cfg
+
+        def job(w: Worker):
+            core.run_diagnostics(game, cfg, w.line.emit)
+            return 0
+
+        self.view.clear()
+        self.bus.begin()
+        self.worker = Worker(job)
+        self.worker.line.connect(self.bus.push)
+        self.worker.finished_with.connect(self._diag_done)
+        self.status.setText(t("dbg.diag.running"))
+        self.worker.start()
+
+    def _diag_done(self, code):
+        self.worker.wait()
+        self.status.setText(t("dbg.diag.done"))
+
+    def copy_log(self):
+        copy_to_clipboard(self.view.toPlainText(), self.status)
+
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            self.worker.wait(3000)
+        self.bus.close()
+        if self in _diag_windows:
+            _diag_windows.remove(self)
+        super().closeEvent(event)
+
+
+def open_diagnostics(cfg: core.Config, game: str):
+    for win in _diag_windows:
+        if win.game == game:
+            win.cfg = cfg
+            if not win.is_running():
+                win.run_diag()
+            win.show()
+            win.raise_()
+            win.activateWindow()
+            return win
+    win = DiagnosticsWindow(cfg, game)
+    _diag_windows.append(win)
+    win.show()
+    win.run_diag()
+    return win
 
 
 class DebugWindow(QWidget):
@@ -524,7 +609,6 @@ class DebugWindow(QWidget):
         self.game = game
         self.bus = LogBus(f"{core.log_prefix(game)}-launch-")
         self.worker: Worker | None = None
-        self.diag_worker: Worker | None = None
         self.setWindowTitle(t("debug.title"))
         self.resize(780, 480)
 
@@ -587,18 +671,7 @@ class DebugWindow(QWidget):
         copy_to_clipboard(self.view.toPlainText(), self.status)
 
     def run_diag(self):
-        if self.diag_worker and self.diag_worker.isRunning():
-            return
-
-        def job(w: Worker):
-            core.run_diagnostics(self.game, self.cfg, w.line.emit)
-            return 0
-
-        self.diag_worker = Worker(job)
-        self.diag_worker.line.connect(self.bus.push)
-        self.diag_worker.finished_with.connect(lambda _: self.diag_btn.setEnabled(True))
-        self.diag_btn.setEnabled(False)
-        self.diag_worker.start()
+        open_diagnostics(self.cfg, self.game)
 
     def _on_finished(self, code):
         self.bus.push(t("gui.finished", code=code))
@@ -613,8 +686,6 @@ class DebugWindow(QWidget):
                 return
             core.stop(force=True)
             self.worker.wait(3000)
-        if self.diag_worker and self.diag_worker.isRunning():
-            self.diag_worker.wait(3000)
         self.bus.close()
         if self in _debug_windows:
             _debug_windows.remove(self)
@@ -1172,6 +1243,7 @@ class SettingsPage(QWidget):
             t("settings.installer.desc", game=core.game_label(self.game)),
         )
         self.installer.retranslate()
+        self.args_row.setVisible(self.game == core.GAME_MAJESTIC)
         self.args_row.set_texts(t("settings.args.title"), t("settings.args.desc"))
         self.args.retranslate()
 
@@ -1183,8 +1255,6 @@ class DebugPage(QWidget):
         self.game = str(settings.value("game", core.GAME_MAJESTIC))
         if self.game not in core.GAMES:
             self.game = core.GAME_MAJESTIC
-        self.bus = LogBus(f"{core.log_prefix(self.game)}-diag-")
-        self.worker: Worker | None = None
         self._rows: list[tuple[debug.Option, SettingRow]] = []
         self._group_labels: dict[str, QLabel] = {}
         self._combos: dict[str, tuple[debug.Option, QComboBox]] = {}
@@ -1232,28 +1302,14 @@ class DebugPage(QWidget):
         box.addWidget(self.extra_row)
         box.addStretch(1)
         scroll.setWidget(inner)
-        root.addWidget(scroll, 3)
+        root.addWidget(scroll, 1)
 
         bar = QHBoxLayout()
-        self.diag_btn = QPushButton()
-        self.diag_btn.clicked.connect(self.run_diag)
         self.folder_btn = QPushButton()
         self.folder_btn.clicked.connect(self.open_metrics)
-        self.copy_btn = QPushButton()
-        self.copy_btn.clicked.connect(self.copy_log)
-        self.status = QLabel()
-        self.status.setObjectName("muted")
-        bar.addWidget(self.diag_btn)
         bar.addWidget(self.folder_btn)
-        bar.addWidget(self.copy_btn)
         bar.addStretch(1)
-        bar.addWidget(self.status)
         root.addLayout(bar)
-
-        self.log = new_log_view()
-        self.log.setMinimumHeight(110)
-        self.bus.line.connect(self.log.appendPlainText)
-        root.addWidget(self.log, 2)
 
         self.retranslate()
 
@@ -1298,48 +1354,17 @@ class DebugPage(QWidget):
             self._fill_combo(opt, combo)
         self.extra_row.set_texts(t("dbg.extra.title"), t("dbg.extra.desc"))
         self.extra_edit.setPlaceholderText(t("dbg.extra.placeholder"))
-        self.diag_btn.setText(t("dbg.diag.btn"))
         self.folder_btn.setText(t("dbg.metrics.btn"))
-        self.copy_btn.setText(t("btn.copy_log"))
-        self.log.setPlaceholderText(t("dbg.diag.placeholder"))
 
     def set_game(self, game: str):
         if game in core.GAMES:
             self.game = game
-            self.bus.prefix = f"{core.log_prefix(game)}-diag-"
-
-    def run_diag(self):
-        if self.worker and self.worker.isRunning():
-            return
-        game = self.game
-        cfg = load_config(self.settings, game)
-
-        def job(w: Worker):
-            core.run_diagnostics(game, cfg, w.line.emit)
-            return 0
-
-        self.log.clear()
-        self.bus.begin()
-        self.worker = Worker(job)
-        self.worker.line.connect(self.bus.push)
-        self.worker.finished_with.connect(self._diag_done)
-        self.diag_btn.setEnabled(False)
-        self.status.setText(t("dbg.diag.running"))
-        self.worker.start()
-
-    def _diag_done(self, code):
-        self.worker.wait()
-        self.diag_btn.setEnabled(True)
-        self.status.setText(t("dbg.diag.done"))
 
     def open_metrics(self):
         try:
             core.open_dir(debug.MANGOHUD_DIR)
         except core.SetupError as e:
             QMessageBox.warning(self, APP_TITLE, str(e))
-
-    def copy_log(self):
-        copy_to_clipboard(self.log.toPlainText(), self.status)
 
 
 class AddPage(QWidget):
@@ -1448,9 +1473,29 @@ class AddPage(QWidget):
         self._set_shortcut_msg("add.shortcut.ok", path=path)
 
 
+class InviteResolver(QThread):
+    resolved = Signal(str)
+    failed = Signal()
+
+    def __init__(self, guild_id: str, parent=None):
+        super().__init__(parent)
+        self.guild_id = guild_id
+
+    def run(self):
+        try:
+            url = links.fetch_discord_invite(self.guild_id)
+        except Exception:
+            self.failed.emit()
+        else:
+            self.resolved.emit(url)
+
+
 class AboutPage(QWidget):
-    def __init__(self):
+    def __init__(self, settings: QSettings):
         super().__init__()
+        self.settings = settings
+        self._invite_worker: InviteResolver | None = None
+        self._discord_status: tuple[str, str] | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 14, 14, 14)
         root.setSpacing(8)
@@ -1460,17 +1505,118 @@ class AboutPage(QWidget):
         root.addWidget(QLabel(f"{APP_TITLE}  v{APP_VERSION}"))
         self.info = QLabel()
         self.info.setObjectName("muted")
+        self.info.setWordWrap(True)
         root.addWidget(self.info)
-        self.gh = QPushButton()
-        self.gh.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
-        root.addWidget(self.gh, alignment=Qt.AlignLeft)
+        root.addSpacing(8)
+
+        panel = QFrame()
+        panel.setObjectName("panel")
+        panel_lay = QVBoxLayout(panel)
+        panel_lay.setContentsMargins(12, 10, 12, 10)
+        panel_lay.setSpacing(10)
+        self.community_title = QLabel()
+        self.community_title.setStyleSheet("font-weight: bold;")
+        panel_lay.addWidget(self.community_title)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.gh = self._social_button("github", 18)
+        self.gh.clicked.connect(lambda: self._open_external(links.GITHUB_URL))
+        self.youtube = self._social_button("youtube", 20)
+        self.youtube.clicked.connect(lambda: self._open_external(links.YOUTUBE_URL))
+        self.discord = self._social_button("discord", 24)
+        self.discord.clicked.connect(self.open_discord)
+        row.addWidget(self.gh)
+        row.addWidget(self.youtube)
+        row.addWidget(self.discord)
+        row.addStretch(1)
+        panel_lay.addLayout(row)
+
+        self.discord_status = QLabel()
+        self.discord_status.setObjectName("muted")
+        self.discord_status.setWordWrap(True)
+        self.discord_status.hide()
+        panel_lay.addWidget(self.discord_status)
+        root.addWidget(panel)
         root.addStretch(1)
         self.retranslate()
+
+    @staticmethod
+    def _social_button(icon_name: str, icon_size: int) -> QPushButton:
+        button = QPushButton()
+        button.setObjectName("socialLink")
+        button.setIcon(QIcon(str(RES_DIR / "assets" / f"{icon_name}.svg")))
+        button.setIconSize(QSize(icon_size, icon_size))
+        return button
+
+    def _open_external(self, url: str) -> bool:
+        if QDesktopServices.openUrl(QUrl(url)):
+            return True
+        self._set_discord_status("about.link.open_error", "error")
+        return False
+
+    def _set_discord_status(self, key: str | None, tone: str = "muted") -> None:
+        self._discord_status = (key, tone) if key else None
+        self._refresh_discord_status()
+
+    def _refresh_discord_status(self) -> None:
+        if not self._discord_status:
+            self.discord_status.hide()
+            return
+        key, tone = self._discord_status
+        self.discord_status.setText(t(key))
+        color = {"warn": WARN_COLOR, "error": BAD_COLOR}.get(tone, "")
+        self.discord_status.setStyleSheet(f"color: {color};" if color else "")
+        self.discord_status.show()
+
+    def _cached_invite(self) -> str | None:
+        try:
+            return links.validate_discord_invite(
+                self.settings.value("links/discord_invite", ""))
+        except links.LinkError:
+            return None
+
+    def open_discord(self) -> None:
+        if self._invite_worker is not None:
+            return
+        self._set_discord_status("about.discord.loading", "muted")
+        worker = InviteResolver(links.DISCORD_GUILD_ID, self)
+        worker.resolved.connect(self._discord_resolved)
+        worker.failed.connect(self._discord_failed)
+        worker.finished.connect(self._discord_finished)
+        self._invite_worker = worker
+        worker.start()
+
+    def _discord_resolved(self, url: str) -> None:
+        self.settings.setValue("links/discord_invite", url)
+        self.settings.sync()
+        self._set_discord_status(None)
+        self._open_external(url)
+
+    def _discord_failed(self) -> None:
+        url = self._cached_invite() or links.DISCORD_FALLBACK_INVITE
+        self._set_discord_status("about.discord.fallback", "warn")
+        self._open_external(url)
+
+    def _discord_finished(self) -> None:
+        worker = self._invite_worker
+        self._invite_worker = None
+        if worker is not None:
+            worker.deleteLater()
+
+    def shutdown(self) -> None:
+        worker = self._invite_worker
+        if worker is not None and worker.isRunning():
+            worker.wait(5000)
 
     def retranslate(self):
         self.title.setText(t("nav.about"))
         self.info.setText(t("about.info"))
+        self.community_title.setText(t("about.community"))
         self.gh.setText(t("about.github"))
+        self.youtube.setText(t("about.youtube"))
+        self.discord.setText(t("about.discord"))
+        self._refresh_discord_status()
 
 
 NAV_KEYS = ("nav.general", "nav.install", "nav.settings", "nav.additional", "nav.debug",
@@ -1540,8 +1686,9 @@ class MainWindow(QMainWindow):
         self.settings_page = SettingsPage(self.settings)
         self.add_page = AddPage(self.settings)
         self.debug_page = DebugPage(self.settings)
+        self.about_page = AboutPage(self.settings)
         self.pages = [self.general, self.installer, self.settings_page,
-                      self.add_page, self.debug_page, AboutPage()]
+                      self.add_page, self.debug_page, self.about_page]
         for page in self.pages:
             self.stack.addWidget(page)
         self.settings_page.language_changed.connect(self.apply_language)
@@ -1569,12 +1716,9 @@ class MainWindow(QMainWindow):
             core.stop(force=True)
             for w in workers:
                 w.wait(3000)
-        diag = self.debug_page.worker
-        if diag and diag.isRunning():
-            diag.wait(3000)
+        self.about_page.shutdown()
         self.general.bus.close()
         self.installer.bus.close()
-        self.debug_page.bus.close()
         super().closeEvent(event)
 
     def set_debug_visible(self, visible: bool):

@@ -21,6 +21,7 @@ fi
   --paths "$ROOT/src/app" \
   --add-data "$ROOT/src/assets:assets" \
   --hidden-import backend.core \
+  --hidden-import backend.links \
   --hidden-import backend.majestic \
   --hidden-import backend.ragemp \
   --hidden-import backend.shared \
