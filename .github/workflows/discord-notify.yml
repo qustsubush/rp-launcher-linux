@@ -1,0 +1,91 @@
+name: Discord Notifications
+
+on:
+  issues:
+    types: [opened]
+  push:
+    branches: ["**"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  issue-opened:
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify Discord about new issue
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+        run: |
+          jq -n \
+            --arg title "$ISSUE_TITLE" \
+            --arg number "$ISSUE_NUMBER" \
+            --arg author "$ISSUE_AUTHOR" \
+            --arg url "$ISSUE_URL" \
+            '{
+              content: "<@&1578691696806461552>\n**Новый issue #\($number): \($title)**\nАвтор: \($author)\n\($url)",
+              allowed_mentions: { roles: ["1578691696806461552"] }
+            }' > payload.json
+          curl -sS -f --retry 3 -X POST \
+            -H "Content-Type: application/json" \
+            --data @payload.json \
+            "$WEBHOOK_URL"
+
+  commit-pushed:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify Discord about pushed commits
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          jq -c '.[]' <<< "$COMMITS" | while IFS= read -r commit; do
+            jq -n \
+              --argjson c "$commit" \
+              --arg repo_url "$REPO_URL" \
+              --arg branch "$BRANCH" \
+              '{
+                content: "**Новый коммит** [`\($c.id[0:7])`](\($repo_url)/commit/\($c.id)) в `\($branch)`\n\($c.message | split("\n")[0])\nАвтор: \($c.author.name)",
+                allowed_mentions: { parse: [] }
+              }' > payload.json
+            curl -sS -f --retry 3 -X POST \
+              -H "Content-Type: application/json" \
+              --data @payload.json \
+              "$WEBHOOK_URL"
+          done
+
+  release-published:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify Discord about new release
+        env:
+          WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK }}
+          RELEASE_NAME: ${{ github.event.release.name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_AUTHOR: ${{ github.event.release.author.login }}
+          RELEASE_URL: ${{ github.event.release.html_url }}
+        run: |
+          jq -n \
+            --arg name "$RELEASE_NAME" \
+            --arg tag "$RELEASE_TAG" \
+            --arg author "$RELEASE_AUTHOR" \
+            --arg url "$RELEASE_URL" \
+            '{
+              content: "<@&1578425416501297204>\n**Новый релиз: \(if ($name | length) > 0 then $name else $tag end)** (`\($tag)`)\nАвтор: \($author)\n\($url)",
+              allowed_mentions: { roles: ["1578425416501297204"] }
+            }' > payload.json
+          curl -sS -f --retry 3 -X POST \
+            -H "Content-Type: application/json" \
+            --data @payload.json \
+            "$WEBHOOK_URL"
