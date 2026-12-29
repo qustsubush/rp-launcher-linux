@@ -23,8 +23,10 @@ SWAPPINESS_COMMAND = (
 )
 
 CLIENT_KEYS: dict[str, Any] = {
+    "cefDeferredFrameRelease": False,
+    "cefUseHardwareAcceleration": True,
     "cefAlwaysFullCopy": False,
-    "heapSize": 768,
+    "heapSize": 512,
     "textureBudgetPatch": False,
     "expandedConsole": False,
     "enableDiscordOverlay": False,
@@ -70,11 +72,19 @@ def _write_json(path: Path, data: dict) -> None:
     tmp = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
         os.replace(tmp, path)
+        try:
+            dir_fd = os.open(path.parent, os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        except OSError:
+            pass
     except OSError as exc:
         try:
             tmp.unlink()
@@ -93,6 +103,27 @@ def _read_backup() -> dict | None:
     if not isinstance(data, dict):
         raise PerfError(t("perf.err.backup", path=BACKUP, err="not a JSON object"))
     return data
+
+
+def _ensure_backup_keys(backup: dict, data: dict) -> bool:
+    """Migrate an older backup so newly added profile keys can be reverted."""
+    changed = False
+    keys = backup.get("keys")
+    if not isinstance(keys, dict):
+        keys = {}
+        backup["keys"] = keys
+        changed = True
+    for key in CLIENT_KEYS:
+        if key not in keys:
+            keys[key] = {"present": key in data, "value": data.get(key)}
+            changed = True
+    if "vm_swappiness" not in backup:
+        backup["vm_swappiness"] = vm_swappiness()
+        changed = True
+    if backup.get("version") != 2:
+        backup["version"] = 2
+        changed = True
+    return changed
 
 
 def launcher_running() -> bool:
@@ -122,6 +153,28 @@ def vm_swappiness() -> int | None:
         return int(out.stdout.strip())
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
+
+
+def _set_vm_swappiness(value: int) -> bool:
+    proc = Path("/proc/sys/vm/swappiness")
+    try:
+        proc.write_text(f"{value}\n", encoding="ascii")
+        return vm_swappiness() == value
+    except OSError:
+        pass
+    for cmd in (
+        ["sysctl", "-w", f"vm.swappiness={value}"],
+        ["sudo", "-n", "sysctl", "-w", f"vm.swappiness={value}"],
+    ):
+        try:
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=5, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode == 0:
+            return True
+    return False
 
 
 def swappiness_error() -> str | None:
@@ -163,15 +216,18 @@ def apply(settings=None) -> ApplyResult:
     backup = _read_backup()
     if backup is None:
         backup = {
-            "version": 1,
+            "version": 2,
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "client_path": str(CLIENT_CONFIG),
             "vm_swappiness": vm_swappiness(),
+            "majestic": data,
             "keys": {
                 key: {"present": key in data, "value": data.get(key)}
                 for key in CLIENT_KEYS
             },
         }
+        _write_json(BACKUP, backup)
+    elif _ensure_backup_keys(backup, data):
         _write_json(BACKUP, backup)
 
     changed = 0
@@ -200,14 +256,21 @@ def revert(settings) -> RevertResult:
         return RevertResult(0)
 
     _ensure_can_write()
+    swappiness = backup.get("vm_swappiness")
+    if isinstance(swappiness, int) and not isinstance(swappiness, bool) \
+            and vm_swappiness() != swappiness:
+        if not _set_vm_swappiness(swappiness):
+            raise PerfError(t(
+                "perf.err.swappiness_restore",
+                value=swappiness,
+                command=f"sudo sysctl -w vm.swappiness={swappiness}",
+            ))
     data = _read_json(CLIENT_CONFIG)
     restored = 0
     keys = backup.get("keys")
     if not isinstance(keys, dict):
         raise PerfError(t("perf.err.backup", path=BACKUP, err="missing keys"))
     for key, info in keys.items():
-        if key == CEF_KEY:
-            continue
         if not isinstance(info, dict):
             continue
         if info.get("present"):

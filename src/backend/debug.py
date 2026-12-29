@@ -32,13 +32,23 @@ SHADER_CACHE_ENV = {
     "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP": "1",
     "__GL_SHADER_DISK_CACHE_SIZE": "10737418240",
 }
-SYNC_ENV = {"ntsync": "WINENTSYNC", "fsync": "WINEFSYNC", "esync": "WINEESYNC"}
+# Proton hard-codes WINENTSYNC/WINEESYNC/WINEFSYNC=1 unless the matching
+# PROTON_NO_* switch is set (see proton's check_environment). These flags are
+# the only reliable way to force one backend under a Proton copy.
+SYNC_FLAGS = {
+    "ntsync": {"PROTON_NO_NTSYNC": "0", "PROTON_NO_ESYNC": "1", "PROTON_NO_FSYNC": "1"},
+    "fsync": {"PROTON_NO_NTSYNC": "1", "PROTON_NO_ESYNC": "1", "PROTON_NO_FSYNC": "0"},
+    "esync": {"PROTON_NO_NTSYNC": "1", "PROTON_NO_ESYNC": "0", "PROTON_NO_FSYNC": "1"},
+}
+SYNC_WATCH_ENV = ("WINENTSYNC", "WINEFSYNC", "WINEESYNC",
+                  "PROTON_NO_NTSYNC", "PROTON_NO_ESYNC", "PROTON_NO_FSYNC")
 GAMEMODE_WRAPPER = Path.home() / ".local/bin/gamemoderun"
 MERGE_SEPARATORS = {"WINEDLLOVERRIDES": ";", "WINEDEBUG": ","}
 ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 WATCHED_ENV = (
     "WINEDEBUG", "WINEDLLOVERRIDES", "WINEESYNC", "WINEFSYNC", "WINENTSYNC",
+    "PROTON_NO_NTSYNC", "PROTON_NO_ESYNC", "PROTON_NO_FSYNC",
     "DXVK_HUD", "DXVK_FRAME_RATE", "DXVK_LOG_LEVEL", "MANGOHUD",
     "__NV_PRIME_RENDER_OFFLOAD", "__GLX_VENDOR_LIBRARY_NAME", "__VK_LAYER_NV_optimus",
     "LD_PRELOAD", "LC_ALL",
@@ -69,6 +79,8 @@ OPTIONS = (
     Option("wine_logs", "bool", "logs"),
     Option("sync", "choice", "wine", "auto", ("auto", "ntsync", "fsync", "esync")),
     Option("force_dxvk", "bool", "wine"),
+    Option("suspend_launcher", "bool", "wine"),
+    Option("close_launcher", "bool", "wine"),
     Option("prime", "bool", "gpu"),
     Option("shader_cache", "bool", "gpu"),
 )
@@ -132,13 +144,20 @@ def resolve(values: dict, extra: str = "") -> Resolved:
         env["DXVK_LOG_LEVEL"] = "none"
 
     sync = values.get("sync", "auto")
-    if sync in SYNC_ENV:
-        env[SYNC_ENV[sync]] = "1"
+    if sync in SYNC_FLAGS:
+        env.update(SYNC_FLAGS[sync])
         if sync == "ntsync" and not Path("/dev/ntsync").exists():
             out.notes.append("/dev/ntsync is missing, load the ntsync kernel module")
+        elif sync == "esync":
+            out.notes.append("esync needs a high open-file limit (ulimit -n >= 8192)")
 
     if values.get("force_dxvk"):
         _put(env, "WINEDLLOVERRIDES", DXVK_OVERRIDES)
+
+    if values.get("close_launcher"):
+        env["RP_LAUNCHER_MODE"] = "close"
+    elif values.get("suspend_launcher"):
+        env["RP_LAUNCHER_MODE"] = "suspend"
 
     if values.get("prime"):
         env.update(PRIME_ENV)

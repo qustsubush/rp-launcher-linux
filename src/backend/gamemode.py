@@ -122,7 +122,12 @@ def service_command() -> str:
 
 
 def wrapper_ok() -> bool:
-    return WRAPPER.is_file() and os.access(WRAPPER, os.X_OK)
+    if not (WRAPPER.is_file() and os.access(WRAPPER, os.X_OK)):
+        return False
+    try:
+        return WRAPPER.read_text(encoding="utf-8") == ASSET.read_text(encoding="utf-8")
+    except OSError:
+        return False
 
 
 def config_ok() -> bool:

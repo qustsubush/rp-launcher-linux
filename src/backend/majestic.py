@@ -76,6 +76,9 @@ STEAM_BAT_TEXT = "\r\n".join([
 STEAM_CMD = r'C:\windows\system32\cmd.exe /c C:\majestic\steam-run.bat "%1"'
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+PRELOAD_NOISE = re.compile(
+    r"ld[.]so: object .*nolcall[.]so.* from LD_PRELOAD cannot be preloaded"
+)
 
 NOLCALL_C = r"""
 #include <stdlib.h>
@@ -154,13 +157,33 @@ def _run(cmd, log: Log, env=None, cwd=None, check=True) -> int:
     _current = proc
     try:
         for raw in proc.stdout:
-            log(ANSI.sub("", raw.rstrip("\n")))
+            line = ANSI.sub("", raw.rstrip("\n"))
+            if _is_preload_noise(line):
+                continue
+            log(line)
     finally:
         proc.wait()
         _current = None
     if check and proc.returncode != 0:
         raise SetupError(t("err.exit_code", name=Path(str(cmd[0])).name, code=proc.returncode))
     return proc.returncode
+
+
+def _is_preload_noise(line: str) -> bool:
+    """Hide harmless ld.so wrong-ELF-class notices from 32-bit Wine helpers."""
+    return bool(PRELOAD_NOISE.search(line))
+
+
+def _filter_preload_cmd(cmd: list[str]) -> list[str]:
+    """Filter preload noise in fire-and-forget launches without piping forever."""
+    if shutil.which("bash") is None or shutil.which("grep") is None:
+        return cmd
+    script = (
+        '"$@" 2>&1 | grep --line-buffered -v -E '
+        "'ld[.]so: object .*nolcall[.]so.* from LD_PRELOAD cannot be preloaded'\n"
+        'exit ${PIPESTATUS[0]}\n'
+    )
+    return ["bash", "-c", script, "rp-launcher", *cmd]
 
 
 def _wineserver(args: list[str], timeout: float | None = None) -> None:
@@ -400,10 +423,7 @@ def is_shim_built() -> bool:
 
 
 def build_shim(cfg: Config, log: Log) -> None:
-    STATE.mkdir(parents=True, exist_ok=True)
-    src = STATE / "nolcall.c"
-    src.write_text(NOLCALL_C)
-    _run(["gcc", "-shared", "-fPIC", "-O2", "-o", SHIM_SO, src], log)
+    shared.build_shim(cfg, log)
 
 
 def is_emoji_installed() -> bool:
@@ -802,6 +822,12 @@ def _apply_ro_overrides(ro: Path, hashmap: Path, log: Log) -> tuple[int, int, in
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                try:
+                    if os.path.samefile(source, target):
+                        continue
+                except OSError:
+                    pass
             if target.exists() or target.is_symlink():
                 target.unlink()
             os.link(source, target)
@@ -1049,7 +1075,8 @@ def _spawn_detached(cfg: Config, log: Log, out) -> int | None:
     log("$ " + " ".join(shlex.quote(str(c)) for c in cmd))
     try:
         proc = subprocess.Popen(
-            [str(c) for c in cmd], env=_env(cfg, preload=True), cwd=exe.parent,
+            _filter_preload_cmd([str(c) for c in cmd]),
+            env=_env(cfg, preload=True), cwd=exe.parent,
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
             start_new_session=True,
         )
@@ -1063,7 +1090,8 @@ def _spawn_detached(cfg: Config, log: Log, out) -> int | None:
 
 def _run_watched(cfg: Config, log: Log, updated: bool) -> int:
     stop_evt = threading.Event()
-    threading.Thread(target=_watch_shim, args=(log, stop_evt), daemon=True).start()
+    if cfg.debug:
+        threading.Thread(target=_watch_shim, args=(log, stop_evt), daemon=True).start()
     code = 0
     try:
         while True:

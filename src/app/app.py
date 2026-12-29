@@ -49,8 +49,13 @@ ICON_PATH = RES_DIR / "assets" / "icon.svg"
 ICON_PNG = RES_DIR / "assets" / "icon.png"
 WIN_W, WIN_H = 900, 620
 DEFAULT_ARGS = {
-    core.GAME_MAJESTIC: "-disable-gpu",
+    core.GAME_MAJESTIC: "",
     core.GAME_RAGE: "",
+}
+# Older builds passed -disable-gpu themselves; the Majestic launcher already
+# disables Electron's GPU under Wine, so drop the obsolete saved default.
+OBSOLETE_DEFAULT_ARGS = {
+    core.GAME_MAJESTIC: "-disable-gpu",
 }
 APP_TITLE = "RP Launcher Linux"
 
@@ -132,6 +137,15 @@ def load_debug(s: QSettings) -> tuple[dict, str]:
     return values, str(s.value("dbg/extra", ""))
 
 
+def saved_args(s: QSettings, game: str) -> str:
+    raw = str(s.value(f"{game}/args", DEFAULT_ARGS[game]))
+    if raw.strip() == OBSOLETE_DEFAULT_ARGS.get(game):
+        raw = ""
+        s.setValue(f"{game}/args", raw)
+        s.sync()
+    return raw
+
+
 def load_config(s: QSettings, game: str) -> core.Config:
     values, extra = load_debug(s) if s.value("debug", False, type=bool) else ({}, "")
     majestic = game == core.GAME_MAJESTIC
@@ -139,9 +153,7 @@ def load_config(s: QSettings, game: str) -> core.Config:
     gamemode_on = majestic and s.value("gamemode/enabled", False, type=bool)
     values["gamemode"] = gamemode_on
     cfg = core.Config(
-        extra_args=(
-            str(s.value(f"{game}/args", DEFAULT_ARGS[game])) if majestic else ""
-        ),
+        extra_args=saved_args(s, game) if majestic else "",
         proton=str(s.value("proton", "")),
         debug=values,
         debug_extra=extra,
@@ -307,7 +319,7 @@ class ArgsEditor(QWidget):
 
     def load(self):
         self.edit.blockSignals(True)
-        self.edit.setText(str(self.settings.value(self._key(), DEFAULT_ARGS[self.game])))
+        self.edit.setText(saved_args(self.settings, self.game))
         self.edit.blockSignals(False)
         self.update_reset()
 
@@ -1444,12 +1456,13 @@ class AddPage(QWidget):
         else:
             try:
                 perf.revert(self.settings)
-            except (perf.PerfError, OSError):
+            except (perf.PerfError, OSError) as exc:
                 self.perf_switch.blockSignals(True)
                 self.perf_switch.setChecked(True)
                 self.perf_switch.blockSignals(False)
                 self.perf_switch._set_pos(1.0)
                 self.perf_changed.emit(True)
+                QMessageBox.warning(self, APP_TITLE, str(exc))
                 return
         self.perf_changed.emit(enabled)
 

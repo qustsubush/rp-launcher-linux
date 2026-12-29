@@ -19,9 +19,11 @@ find_game() {
             *gta5.exe*|*playgtav.exe*) ;;
             *) continue ;;
         esac
-        if [ -r "$d/environ" ] && ! tr '\0' '\n' <"$d/environ" 2>/dev/null \
-                | grep -qx "WINEPREFIX=$prefix"; then
-            continue
+        # Proton exports WINEPREFIX with a trailing slash: normalize it.
+        if [ -r "$d/environ" ]; then
+            wprefix=$(tr '\0' '\n' <"$d/environ" 2>/dev/null \
+                | sed -n 's/^WINEPREFIX=//p' | head -n 1)
+            [ "${wprefix%/}" = "$prefix" ] || continue
         fi
         case "$low" in
             *gta5.exe*)
@@ -41,6 +43,111 @@ if [ "${1:-}" = "--detect-test" ]; then
     exit 0
 fi
 
+LAUNCHER_MODE="${RP_LAUNCHER_MODE:-}"
+if [ -z "$LAUNCHER_MODE" ] && [ "${RP_SUSPEND_LAUNCHER:-0}" = "1" ]; then
+    LAUNCHER_MODE="suspend"
+fi
+suspended_pids=""
+launcher_acted=0
+launcher_deadline=""
+PATCHER_LOG="$HOME/.local/share/Steam/steamapps/compatdata/271590/pfx/drive_c/users/steamuser/AppData/Roaming/majestic-launcher/Multiplayer/logs/majestic-patcher.log"
+MARKER="$STATE/.wrapper-start.$$"
+
+# find_launcher_pids [all|ui]
+# Electron's NodeService utility process runs the native patcher (patcherWorker),
+# so it must not be frozen during injection. For the close mode it is included.
+find_launcher_pids() {
+    pids_mode="${1:-ui}"
+    for d in /proc/[0-9]*; do
+        [ -r "$d/cmdline" ] || continue
+        cmd=$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null) || continue
+        printf '%s' "$cmd" | grep -qF 'MajesticLauncher\Majestic Launcher.exe' || continue
+        case "$cmd" in
+            *node.mojom.NodeService*)
+                [ "$pids_mode" = "all" ] || continue
+                ;;
+        esac
+        pid=${d#/proc/}
+        [ "$pid" = "$$" ] && continue
+        echo "$pid"
+    done
+}
+
+injection_done() {
+    [ -f "$PATCHER_LOG" ] || return 1
+    [ "$PATCHER_LOG" -nt "$MARKER" ] || return 1
+    grep -q 'Injection finished' "$PATCHER_LOG" 2>/dev/null
+}
+
+suspend_launcher() {
+    [ -z "$suspended_pids" ] || return 0
+    pids=""
+    for pid in $(find_launcher_pids ui); do
+        if kill -STOP "$pid" 2>/dev/null; then
+            pids="$pids $pid"
+        fi
+    done
+    suspended_pids="$pids"
+    log "launcher suspend: pids=$pids"
+}
+
+resume_launcher() {
+    [ -n "$suspended_pids" ] || return 0
+    for pid in $suspended_pids; do
+        kill -CONT "$pid" 2>/dev/null || true
+    done
+    log "launcher resume: pids=$suspended_pids"
+    suspended_pids=""
+}
+
+close_launcher() {
+    pids=""
+    for pid in $(find_launcher_pids all); do
+        pids="$pids $pid"
+    done
+    if [ -z "$pids" ]; then
+        log "launcher close: no processes"
+        return 0
+    fi
+    for pid in $pids; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    log "launcher close: TERM pids=$pids"
+    sleep 2
+    left=""
+    for pid in $(find_launcher_pids all); do
+        if kill -KILL "$pid" 2>/dev/null; then
+            left="$left $pid"
+        fi
+    done
+    [ -n "$left" ] && log "launcher close: KILL pids=$left"
+}
+
+maybe_launcher_action() {
+    case "$LAUNCHER_MODE" in
+        suspend|close) ;;
+        *) return 0 ;;
+    esac
+    [ -n "$registered" ] || return 0
+    [ "$launcher_acted" = "0" ] || return 0
+    now=$(date +%s)
+    [ -n "$launcher_deadline" ] || launcher_deadline=$((now + 300))
+    if injection_done; then
+        log "injection finished; ${LAUNCHER_MODE} launcher"
+        if [ "$LAUNCHER_MODE" = "close" ]; then
+            close_launcher
+        else
+            suspend_launcher
+        fi
+        launcher_acted=1
+    elif [ "$now" -ge "$launcher_deadline" ]; then
+        log "injection wait timeout; launcher not touched (${LAUNCHER_MODE})"
+        launcher_acted=1
+    fi
+}
+
+: > "$MARKER" 2>/dev/null || true
+
 log "wrapper start"
 "$@" &
 child=$!
@@ -48,6 +155,7 @@ registered=""
 gmclient=""
 
 cleanup() {
+    resume_launcher
     if [ -n "$gmclient" ]; then
         kill "$gmclient" 2>/dev/null || true
         sleep 0.2
@@ -65,6 +173,8 @@ while kill -0 "$child" 2>/dev/null || \
         log "game exited: pid=$registered"
         cleanup
         registered=""
+        launcher_deadline=""
+        launcher_acted=0
     fi
 
     p=$(find_game)
@@ -82,10 +192,12 @@ while kill -0 "$child" 2>/dev/null || \
             registered=$p
         fi
     fi
+    maybe_launcher_action
     sleep 2
 done
 
 cleanup
+rm -f "$MARKER" 2>/dev/null || true
 wait "$child" 2>/dev/null
 status=$?
 log "wrapper exit: code=$status"

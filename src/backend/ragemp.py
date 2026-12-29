@@ -158,8 +158,9 @@ def spawn_process(cfg, log: Log, out) -> subprocess.Popen:
     log("$ " + " ".join(shlex.quote(str(c)) for c in cmd))
     try:
         return subprocess.Popen(
-            cmd, env=env, cwd=RAGE_DIR, stdin=subprocess.DEVNULL,
-            stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+            majestic._filter_preload_cmd(cmd), env=env, cwd=RAGE_DIR,
+            stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
     except FileNotFoundError:
         raise RageError(t("err.cmd_not_found", cmd=cmd[0]))
